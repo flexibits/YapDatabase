@@ -2441,7 +2441,7 @@ static int connectionBusyHandler(void *ptr, int count)
 			dbSnapshot = [self readSnapshotFromDatabase:&dbSnapshotError];
 			if (wal_file == NULL)
 			{
-				wal_file = yap_vfs_last_opened_wal(database->yap_vfs_shim);
+				wal_file = [self walFileFromDatabase];
 				if (wal_file) {
 					wal_file->yap_database_connection = (__bridge void *)self;
 				}
@@ -2821,7 +2821,7 @@ static int connectionBusyHandler(void *ptr, int count)
 
 			if (wal_file == NULL)
 			{
-				wal_file = yap_vfs_last_opened_wal(database->yap_vfs_shim);
+				wal_file = [self walFileFromDatabase];
 				if (wal_file) {
 					wal_file->yap_database_connection = (__bridge void *)self;
 				}
@@ -3444,7 +3444,7 @@ static int connectionBusyHandler(void *ptr, int count)
 			
 			(void)[self readSnapshotFromDatabase];
 			
-			wal_file = yap_vfs_last_opened_wal(database->yap_vfs_shim);
+			wal_file = [self walFileFromDatabase];
 			if (wal_file) {
 				wal_file->yap_database_connection = (__bridge void *)self;
 			}
@@ -3597,6 +3597,31 @@ static int connectionBusyHandler(void *ptr, int count)
 - (uint64_t)readSnapshotFromDatabase
 {
 	return [self readSnapshotFromDatabase:NULL];
+}
+
+/**
+ * Returns this connection's own WAL file (wrapped by the yap_vfs_shim),
+ * or NULL if sqlite hasn't opened it yet.
+ *
+ * Previously this used yap_vfs_last_opened_wal(), the WAL most recently opened by *any* connection.
+ * But sqlite opens a connection's WAL while setting the connection up, outside of the snapshotQueue,
+ * so that was often another connection's WAL, shared by many connections.
+ * And when the connection that owned it was closed (e.g. by the connection pool timer),
+ * the others were left pointing at the freed file,
+ * and wrote xNotifyDidRead & yap_database_connection into freed memory.
+**/
+- (yap_file *)walFileFromDatabase
+{
+	sqlite3_file *journal_file = NULL;
+	sqlite3_file_control(db, "main", SQLITE_FCNTL_JOURNAL_POINTER, &journal_file);
+
+	// Until sqlite opens the WAL, this is the pager's unopened rollback journal (with no pMethods).
+	if (journal_file && journal_file->pMethods && ((yap_file *)journal_file)->isWAL) {
+		return (yap_file *)journal_file;
+	}
+	else {
+		return NULL;
+	}
 }
 
 - (uint64_t)readSnapshotFromDatabase:(BOOL *)errorPtr
